@@ -1,0 +1,274 @@
+---
+title: "Interdisciplinarity and Autarchy in Science"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## Introduction
+
+This report investigates **interdisciplinarity and autarchy in science** using a citation flow dataset covering **30 major scientific disciplines**.
+
+The dataset consists of three files:
+
+1. `disciplines.txt`: the names of the 30 scientific disciplines.
+2. `size.txt`: the size (number of published papers) of each discipline.
+3. `flows.txt`: a $30 \times 30$ citation flow matrix $F$, where entry $F_{ij}$ corresponds to the absolute flow of citations from discipline $i$ to discipline $j$.
+
+Using R and `igraph`, we address the four challenges of the assignment:
+
+1. Identify the **most self-citing disciplines** and the **most cited ones**.
+2. **Normalize the flows** by comparing observed and expected flows using the $X$-test.
+3. **Visualize the normalized flow network** built from the $X$-test residuals.
+4. Discover the **most interdisciplinary disciplines** using **Rao's quadratic entropy**.
+
+---
+
+## Read Dataset
+
+```{r}
+library(igraph)
+
+# Discipline names
+disciplines = scan("disciplines.txt", what = character(0), sep = "\n")
+
+# Short labels for clean plotting
+short_labels = c(
+  "AGRI", "ASTR", "BLIF", "BMED", "BIOL", "BIOM",
+  "CHEM", "CIVL", "CLIN", "COMP", "EART", "ECON",
+  "EDUC", "ELEC", "ENER", "ENVR", "GENG", "HLTH",
+  "INFO", "INST", "LANG", "MGMT", "MATH", "MECH",
+  "PHYS", "POLI", "PSYC", "SOCB", "SOCI", "STAT"
+)
+
+# Number of disciplines
+ndisc = length(disciplines)
+
+# Size of disciplines (number of papers)
+size = scan("size.txt", what = numeric(0), sep = "\n")
+
+# Flow matrix: entry (i, j) represents citations from i to j
+F = matrix(scan("flows.txt", what = numeric(0), sep = ","), nrow = ndisc, ncol = ndisc, byrow = TRUE)
+
+rownames(F) = disciplines
+colnames(F) = disciplines
+names(size) = disciplines
+
+ndisc
+sum(size)
+```
+
+---
+
+## 1. Most Self-Citing and Most Cited Disciplines
+
+To evaluate **autarchy** (self-citing behavior), we examine both raw self-citations $F_{ii}$ and the normalized **self-citation ratio** ($F_{ii} / \text{out}_i$). To identify the **most cited disciplines**, we compute total incoming citations ($\text{in}_j = \sum_i F_{ij}$) as well as **citations received per paper** ($\text{in}_j / \text{size}_j$) to account for differences in discipline size.
+
+```{r}
+# Outgoing and incoming citation totals
+out_flows = rowSums(F)
+in_flows  = colSums(F)
+
+# --- Part A: Most Self-Citing Disciplines ---
+self_citations = diag(F)
+self_ratio     = self_citations / out_flows
+
+autarchy_df = data.frame(
+  Discipline     = disciplines,
+  Size           = round(size, 0),
+  Self_Citations = round(self_citations, 0),
+  Self_Ratio     = round(self_ratio, 4),
+  stringsAsFactors = FALSE
+)
+rownames(autarchy_df) = NULL
+
+# Top 10 by raw self-citations
+top_raw_self = head(autarchy_df[order(-autarchy_df$Self_Citations), ], 10)
+top_raw_self
+
+# Top 10 by self-citation ratio (most autarchic)
+top_ratio_self = head(autarchy_df[order(-autarchy_df$Self_Ratio), ], 10)
+top_ratio_self
+
+# Bottom 5 by self-citation ratio (least autarchic)
+bottom_ratio_self = tail(autarchy_df[order(-autarchy_df$Self_Ratio), ], 5)
+bottom_ratio_self
+
+# --- Part B: Most Cited Disciplines ---
+cited_df = data.frame(
+  Discipline      = disciplines,
+  Size            = round(size, 0),
+  Total_Cited     = round(in_flows, 0),
+  Cited_Per_Paper = round(in_flows / size, 2),
+  stringsAsFactors = FALSE
+)
+rownames(cited_df) = NULL
+
+# Top 10 most cited disciplines overall (total incoming citations)
+top_cited = head(cited_df[order(-cited_df$Total_Cited), ], 10)
+top_cited
+
+# Top 10 most cited disciplines normalized by paper size
+top_cited_per_paper = head(cited_df[order(-cited_df$Cited_Per_Paper), ], 10)
+top_cited_per_paper
+```
+
+### Interpretation
+
+* **Most self-citing disciplines (Volume vs. Autarchy):** By raw volume, **Clinical Medicine** (~8.48 million), **Physics and Materials Science** (~6.16 million), and **Chemistry and Chemical Engineering** (~4.35 million) have the most self-citations simply because they are the largest fields. However, normalized by total outgoing citations, **Mathematics** (`0.7810`, or **78.10%**), **Language and Linguistics** (`0.7699`), **Astronomy and Astrophysics** (`0.7577`), and **Physics and Materials Science** (`0.7460`) are the most autarchic. Conversely, **Instruments and Instrumentation** (`0.2797`) and **Basic Medical Sciences** (`0.3737`) are the least self-contained.
+* **Most cited disciplines:** In absolute terms, **Clinical Medicine** (~11.53 million incoming citations), **Physics and Materials Science** (~8.41 million), **Chemistry and Chemical Engineering** (~6.82 million), **Basic Life Sciences** (~5.46 million), and **Biomedical Sciences** (~4.84 million) receive the largest total share of scientific references. When normalized by discipline size (**citations per paper**), **Basic Medical Sciences** (`2.55`), **Astronomy and Astrophysics** (`2.25`), **Health Sciences** (`2.20`), and **Environmental Sciences and Technology** (`2.19`) achieve the highest citation impact per published paper.
+
+
+---
+
+## 2. Normalize Flows Comparing Observed and Expected Flows ($X$-Test)
+
+Because raw citation flows $F_{ij}$ are heavily influenced by field sizes, we compute the expected flow matrix $E$ under statistical independence and standardize the differences using the **$X$-test**:
+
+$$E_{ij} = \frac{\text{out}_i \cdot \text{in}_j}{n}, \qquad X_{ij} = \frac{F_{ij} - E_{ij}}{\sqrt{E_{ij}}}$$
+
+```{r}
+# Expected citation matrix under independence
+n_total = sum(F)
+E = outer(out_flows, in_flows) / n_total
+
+# Standardized residual matrix (X-test)
+X = (F - E) / sqrt(E)
+
+# Extract positive off-diagonal cross-disciplinary flows
+X_off = X
+diag(X_off) = 0
+
+idx = which(X_off > 0, arr.ind = TRUE)
+flows_df = data.frame(
+  From    = disciplines[idx[, 1]],
+  To      = disciplines[idx[, 2]],
+  Flow    = round(F[idx], 0),
+  X_Score = round(X_off[idx], 2),
+  stringsAsFactors = FALSE
+)
+rownames(flows_df) = NULL
+
+# Top 15 strongest normalized cross-disciplinary flows
+top_links = head(flows_df[order(-flows_df$X_Score), ], 15)
+top_links
+```
+
+### Interpretation
+
+* **Removing size bias:** While large disciplines like Clinical Medicine dominate raw citation counts, the $X$-test highlights pairs of disciplines that cite each other far more than expected by chance alone ($X_{ij} > 0$).
+* **Strongest normalized affinities:** The highest positive $X$-scores appear between **Economics and Business and Management and Planning** (`829.94` and `599.89`), **Electrical Engineering and Telecommunication and Computer Sciences** (`741.72` and `715.80`), **Environmental Sciences and Technology and Biological Sciences** (`453.88`), and **Earth Sciences and Technology and Environmental Sciences** (`448.70`). Meanwhile, diagonal self-citations produce massive positive residuals, forcing most unrelated off-diagonal pairs to have negative $X$-scores.
+
+---
+
+## 3. Visualize the Normalized Flow Network
+
+Using the positive off-diagonal residuals from the $X$-test (filtering at $X_{ij} > 100$ to keep the structure readable), we construct and visualize the directed, weighted knowledge-flow network.
+
+```{r, fig.width=11, fig.height=7}
+# Build directed network of significant positive flows (threshold X > 100)
+X_net = X_off
+X_net[X_net < 100] = 0
+g = graph_from_adjacency_matrix(X_net, mode = "directed", weighted = TRUE)
+
+set.seed(42)
+coords = layout_with_kk(g)
+
+par(mar = c(1, 1, 3, 1))
+plot(g,
+     layout = coords,
+     vertex.size = 8 + 4 * log10(size / min(size)),
+     vertex.color = "lightblue",
+     vertex.frame.color = "steelblue",
+     vertex.label = short_labels,
+     vertex.label.cex = 0.75,
+     vertex.label.font = 2,
+     vertex.label.color = "black",
+     edge.width = 0.6 + 4 * (E(g)$weight / max(E(g)$weight)),
+     edge.arrow.size = 0.4,
+     edge.curved = 0.15,
+     edge.color = adjustcolor("steelblue", alpha.f = 0.6),
+     main = "Normalized Cross-Disciplinary Citation Flow Network (X-Test > 100)")
+```
+
+### Interpretation
+
+* **Modular structure of science:** The normalized flow graph organizes the 30 disciplines into distinct, tightly coupled clusters:
+  * A **Physical, Chemical, and Engineering** cluster (`PHYS`, `ASTR`, `CHEM`, `MECH`, `ELEC`, `COMP`, `INST`).
+  * A **Life, Biomedical, and Environmental** cluster (`CLIN`, `BIOM`, `BMED`, `BLIF`, `BIOL`, `ENVR`, `EART`, `AGRI`).
+  * A **Social Sciences, Economics, and Humanities** cluster (`ECON`, `MGMT`, `POLI`, `SOCI`, `SOCB`, `PSYC`, `EDUC`, `LANG`).
+* **Methodological bridges:** Disciplines such as **Statistical Sciences (`STAT`)** and **Computer Sciences (`COMP`)** act as key structural connectors linking otherwise distant domains.
+
+---
+
+## 4. Most Interdisciplinary Disciplines via Rao's Quadratic Entropy
+
+To quantify **interdisciplinarity**, we compute **Rao's quadratic entropy**, which combines outgoing citation diversity ($p_{ij} = F_{ij} / \text{out}_i$) with cognitive dissimilarity ($D_{jk}$, measured as the Euclidean distance between disciplines' outgoing citation profiles):
+
+$$\text{Rao}(i) = \sum_{j=1}^{n} \sum_{k=1}^{n} p_{ij} \, p_{ik} \, D_{jk}$$
+
+```{r, fig.width=9, fig.height=6.5}
+# Outgoing citation probability distribution per discipline
+P = F / out_flows
+
+# Cognitive distance matrix D between disciplines
+D = as.matrix(dist(P, method = "euclidean"))
+
+# Compute Rao's quadratic entropy for each discipline
+rao = numeric(nrow(P))
+for (i in 1:nrow(P)) {
+  rao[i] = sum(outer(P[i, ], P[i, ]) * D)
+}
+
+rao_df = data.frame(
+  Discipline = disciplines,
+  Self_Ratio = round(self_ratio, 4),
+  Rao        = round(rao, 4),
+  stringsAsFactors = FALSE
+)
+rownames(rao_df) = NULL
+
+# Ranking from most to least interdisciplinary
+rao_sorted = rao_df[order(-rao_df$Rao), ]
+rao_sorted
+
+# Correlation between Autarchy (Self_Ratio) and Interdisciplinarity (Rao)
+cor_autarchy_rao = round(cor(rao_df$Self_Ratio, rao_df$Rao), 4)
+cor_autarchy_rao
+
+#Scatter plot: Autarchy vs Interdisciplinarity
+
+pos_vec = rep(c(3, 1, 4, 2), length.out = length(short_labels))
+par(mar = c(5, 5, 4, 2))
+plot(rao_df$Self_Ratio, rao_df$Rao,
+pch = 19, col = "darkorange", cex = 1.2,
+xlab = "Autarchy (Self-Citation Ratio)",
+ylab = "Interdisciplinarity (Rao's Quadratic Entropy)",
+main = "Scientific Autarchy vs. Interdisciplinarity",
+xlim = c(0.22, 0.85),
+ylim = c(0.32, 0.63))
+text(rao_df$Self_Ratio, rao_df$Rao,
+labels = short_labels,
+pos = pos_vec,
+cex = 0.75,
+font = 2)
+```
+
+
+### Interpretation
+
+* **Most interdisciplinary disciplines:** **Statistical Sciences** (`0.6037`), **General and Industrial Engineering** (`0.5988`), **Basic Medical Sciences** (`0.5891`), **Interdisciplinary Social and Behavioral Sciences** (`0.5776`), and **Instruments and Instrumentation** (`0.5734`) achieve the highest Rao entropy scores. These fields distribute their references broadly across cognitively distant areas of science.
+* **Least interdisciplinary disciplines:** **Clinical Medicine** (`0.3379`), **Physics and Materials Science** (`0.3576`), **Mathematics** (`0.3597`), **Astronomy and Astrophysics** (`0.3762`), and **Language and Linguistics** (`0.3774`) score lowest because their references remain concentrated within their own field or closely adjacent subfields.
+* **Inverse relationship with autarchy:** The Pearson correlation between self-citation ratio and Rao's quadratic entropy is **`r cor_autarchy_rao`**, confirming a strong inverse relationship between scientific self-sufficiency and interdisciplinarity.
+
+---
+
+## Conclusion
+
+Analyzing citation flows across 30 scientific disciplines highlights how modern science balances deep specialization with cross-disciplinary integration:
+
+1. **Self-citation vs. overall citation impact:** While large fields like **Clinical Medicine** and **Physics** accumulate the highest total incoming and outgoing citations, normalized ratios reveal that **Mathematics** (`78.10%`) and **Language and Linguistics** (`76.99%`) are the most autarchic, whereas foundational biomedical and physical sciences achieve the highest citation impact per paper.
+2. **Statistical normalization uncovers true knowledge bridges:** Filtering citation flows through the $X$-test removes field-size bias and reveals coherent scientific macro-clusters bridged by methodological disciplines like **Statistical Sciences** and **Computer Sciences**.
+3. **Interdisciplinarity combines breadth and cognitive distance:** Rao's quadratic entropy demonstrates that methodological and applied fields—led by **Statistical Sciences** and **General and Industrial Engineering**—act as the primary integrators of distant scientific domains, whereas highly autarchic fields remain inward-focused.
